@@ -3,3 +3,7 @@
 bin/
 include/Flexible/bitmap.h
 include/Flexible/html.h
+
+.codebase-memory/
+.kilo/
+firebase-debug.log

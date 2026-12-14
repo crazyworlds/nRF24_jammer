@@ -5,7 +5,20 @@
 
 Welcome to the **nRF24 Jammer** repository! 🎉 Dive into the world of RF interference with this unique project based on the ESP32 and nRF24 technology.
 
+## 🍴 This fork (crazyworlds)
+
+This repository is a fork of [W0rthlessS0ul/nRF24_jammer](https://github.com/W0rthlessS0ul/nRF24_jammer). The upstream documentation below is preserved unchanged; the fork adds:
+
+- **ESP32-S3 support** — new `Flexible_S3` PlatformIO environment (`esp32-s3-devkitc-1`), reusing the same `Flexible` sources with S3 pin/GPIO rules selected in `config.h`.
+- **Dual SPI bus (HSPI+VSPI)** — radios can be split across two independent SPI buses (`spi_mode`, default `1` = dual-bus; on ESP32-S3 the SPI2/SPI3 pins are mappable via the GPIO matrix).
+- **Optional dual-core parallelism** — with `parallelism_mode = 1` and radios on both buses, one jam task per bus runs pinned to a different core; otherwise a single sequential task drives all radios.
+- **Headless build** — `DISABLE_DISPLAY` (on by default in `config.h`) replaces the OLED with a no-op stub; comment it out to re-enable the display.
+- **Boot `[SCAN]` wiring diagnostics** for both buses, a **SoftAP restore fix** after Wi-Fi scans, and a **vendored patched NimBLE-Arduino 2.5.0**.
+
+No other microcontrollers are supported by this fork (no ESP8266 / Arduino Uno port). Full, code-verified details: [`docs/FORK_CHANGES.md`](docs/FORK_CHANGES.md).
+
 ## 📚 Table of Contents
+- [🍴 This fork](#-this-fork-crazyworlds)
 - [🚀 What Can You Do with This?](#-what-can-you-do-with-this)
 - [📱 Ported Firmware](#-ported-firmware)
 - [📟 Supported & Community PCBs](#-supported-&-community-pcbs)

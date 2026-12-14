@@ -27,6 +27,7 @@ extern "C" {
 typedef void ble_npl_event_fn(struct ble_npl_event *ev);
 
 struct ble_npl_event_freertos {
+    void *event;
     bool queued;
     ble_npl_event_fn *fn;
     void *arg;

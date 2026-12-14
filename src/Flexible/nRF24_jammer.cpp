@@ -172,83 +172,93 @@ void handlenRF24Init()
 
 void handlenRF24Scan()
 {
-  HSPI_init();
+  // Scansione SPI bus primario + secondario (se spi_mode=1) a ogni boot.
+  // Log con prefisso [SCAN] indica quale bus/pin funziona o fallisce.
+  Serial.printf("\n[SCAN] SPI Bus 1 (primario) SCK=%d MISO=%d MOSI=%d\n", SPI_BUS_1_SCK, SPI_BUS_1_MISO, SPI_BUS_1_MOSI);
+  
+  // Initialize primary SPI bus
+  hp = new SPIClass(SPI_BUS_1_NUM);
+  if (hp) {
+    hp->begin(SPI_BUS_1_SCK, SPI_BUS_1_MISO, SPI_BUS_1_MOSI, -1);
+    hp->setFrequency(16000000);
+    hp->setBitOrder(MSBFIRST);
+    hp->setDataMode(SPI_MODE0);
+    yield();
+    delayMicroseconds(100);
+  }
 
   auto isSafePin = [&](int pin) {
-    if ( !GPIO_IS_VALID_OUTPUT_GPIO(pin) )
-      return false;
-    switch ( pin )
-    {
-    case 1:
-    case 3:
-    case 6:
-    case 7:
-    case 8:
-    case 9:
-    case 10:
-    case 11:
-    case 12:
-    case 13:
-    case 14:
-    case 22:
-    case 21:
-    case 25:
-    case 26:
-    case 27:
-    case 2:
-      return false;
-    default:
-      return true;
-    }
+    return isValidGpio(pin);
   };
-  auto readReg = [&](int csnPin, uint8_t reg) {
-    hp->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+  
+  auto readReg = [&](SPIClass *spi, int csnPin, uint8_t reg) {
+    spi->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
     digitalWrite(csnPin, LOW);
-    hp->transfer(0x00 | reg);
-    uint8_t val = hp->transfer(0xFF);
+    spi->transfer(0x00 | reg);
+    uint8_t val = spi->transfer(0xFF);
     digitalWrite(csnPin, HIGH);
-    hp->endTransaction();
+    spi->endTransaction();
+    yield();
+    delayMicroseconds(10);
     return val;
   };
-  auto writeReg = [&](int csnPin, uint8_t reg, uint8_t val) {
-    hp->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+  
+  auto writeReg = [&](SPIClass *spi, int csnPin, uint8_t reg, uint8_t val) {
+    spi->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
     digitalWrite(csnPin, LOW);
-    hp->transfer(0x20 | reg);
-    hp->transfer(val);
+    spi->transfer(0x20 | reg);
+    spi->transfer(val);
     digitalWrite(csnPin, HIGH);
-    hp->endTransaction();
+    spi->endTransaction();
+    yield();
+    delayMicroseconds(10);
   };
 
-  for ( int p = 0; p < SOC_GPIO_PIN_COUNT; p++ )
+  // Scan primary bus for CSN pins
+  delay(1);
+  
+  int max_gpio = getMaxGpio();
+  for ( int p = 0; p < max_gpio; p++ )
   {
     if ( isSafePin(p) )
     {
       pinMode(p, OUTPUT);
       digitalWrite(p, HIGH);
+      yield();
+      delayMicroseconds(50); 
     }
   }
 
   int csn_pins_count = 0;
-  for ( int csn = 0; csn < SOC_GPIO_PIN_COUNT; csn++ )
+  for ( int csn = 0; csn < max_gpio; csn++ )
   {
     if ( !isSafePin(csn) )
       continue;
 
-    writeReg(csn, 0x05, 0x33);
-    uint8_t test = readReg(csn, 0x05);
+    writeReg(hp, csn, 0x05, 0x33);
+    yield();
+    delayMicroseconds(100);
+    
+    uint8_t test = readReg(hp, csn, 0x05);
     if ( test != 0x33 )
       continue;
 
-    writeReg(csn, 0x05, 0x44);
-    test = readReg(csn, 0x05);
+    writeReg(hp, csn, 0x05, 0x44);
+    yield();
+    delayMicroseconds(100);
+    
+    test = readReg(hp, csn, 0x05);
     if ( test != 0x44 )
       continue;
 
     csn_pins[csn_pins_count] = csn;
     csn_pins_count++;
+    Serial.printf("[SCAN] Bus1 CSN=%d risponde (RF_CH readback ok)\n", csn);
+    yield();
+    delayMicroseconds(20);  
   }
 
-  for ( int p = 0; p < SOC_GPIO_PIN_COUNT; p++ )
+  for ( int p = 0; p < max_gpio; p++ )
   {
     if ( isSafePin(p) )
     {
@@ -268,70 +278,212 @@ void handlenRF24Scan()
     }
   }
 
+  int ce_pins_count = 0;
   if ( csn_pins_count == 0 )
   {
-    HSPI_deinit();
-    return;
+    Serial.printf("[SCAN] Bus1 FAIL: nessuna radio risponde su nessun CSN - controllare alimentazione 3.3V, GND, SCK=%d MISO=%d MOSI=%d e i fili CSN\n", SPI_BUS_1_SCK, SPI_BUS_1_MISO, SPI_BUS_1_MOSI);
   }
-
-  int ce_pins_count = 0;
-  for ( int ce = 0; ce < SOC_GPIO_PIN_COUNT; ce++ )
+  else
   {
-    if ( !isSafePin(ce) )
-      continue;
-
-    auto csn = std::find(std::begin(csn_pins), std::end(csn_pins), ce);
-    if ( csn != std::end(csn_pins) )
-      continue;
-
-    for ( int i = 0; i < csn_pins_count; i++ )
+    for ( int ce = 0; ce < max_gpio; ce++ )
     {
-      int csn_pin = csn_pins[i];
-
-      writeReg(csn_pin, 0x01, 0x00);
-      writeReg(csn_pin, 0x00, 0x0E);
-      delay(5);
-
-      writeReg(csn_pin, 0x07, 0x70);
-
-      hp->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
-      digitalWrite(csn_pin, LOW);
-      hp->transfer(0xE1);
-      digitalWrite(csn_pin, HIGH);
-
-      digitalWrite(csn_pin, LOW);
-      hp->transfer(0xA0);
-      hp->transfer(0x55);
-      digitalWrite(csn_pin, HIGH);
-      hp->endTransaction();
-
-      digitalWrite(ce, HIGH);
-      delayMicroseconds(50);
-      digitalWrite(ce, LOW);
-
-      delay(5);
-
-      uint8_t status = readReg(csn_pin, 0x07);
-      if ( (status & 0x20) == 0 )
+      if ( !isSafePin(ce) )
         continue;
 
-      ce_pins[ce_pins_count] = ce;
-      ce_pins_count++;
+      auto csn = std::find(std::begin(csn_pins), std::end(csn_pins), ce);
+      if ( csn != std::end(csn_pins) )
+        continue;
+
+      for ( int i = 0; i < csn_pins_count; i++ )
+      {
+        int csn_pin = csn_pins[i];
+
+        writeReg(hp, csn_pin, 0x01, 0x00);
+        writeReg(hp, csn_pin, 0x00, 0x0E);
+        delay(5);
+
+        writeReg(hp, csn_pin, 0x07, 0x70);
+
+        hp->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+        digitalWrite(csn_pin, LOW);
+        hp->transfer(0xE1);
+        digitalWrite(csn_pin, HIGH);
+
+        digitalWrite(csn_pin, LOW);
+        hp->transfer(0xA0);
+        hp->transfer(0x55);
+        digitalWrite(csn_pin, HIGH);
+        hp->endTransaction();
+        
+        yield();
+        delayMicroseconds(10); 
+
+        digitalWrite(ce, HIGH);
+        delayMicroseconds(50);
+        digitalWrite(ce, LOW);
+
+        delay(5);
+        yield(); 
+        delayMicroseconds(20); 
+
+        uint8_t status = readReg(hp, csn_pin, 0x07);
+        if ( (status & 0x20) == 0 )
+          continue;
+
+        ce_pins[ce_pins_count] = ce;
+        ce_pins_count++;
+        Serial.printf("[SCAN] Bus1 modulo OK: CE=%d CSN=%d\n", ce, csn_pin);
+        break; // CE abbinato: non testarlo su altri CSN
+        
+        yield();
+      }
+      
+      yield(); 
+      delayMicroseconds(50);
     }
   }
 
-  if ( ce_pins_count != csn_pins_count )
+  if ( csn_pins_count > 0 && ce_pins_count != csn_pins_count )
   {
-    HSPI_deinit();
-    return;
+    Serial.printf("[SCAN] Bus1 WARN: %d CSN trovati ma %d CE abbinati - verificare i fili CE\n", csn_pins_count, ce_pins_count);
+    if ( ce_pins_count < csn_pins_count )
+      csn_pins_count = ce_pins_count;
+  }
+
+  // Scan secondary bus if spi_mode == 1
+  if ( spi_mode == 1 )
+  {
+    Serial.printf("\n[SCAN] SPI Bus 2 (secondario) SCK=%d MISO=%d MOSI=%d CSN=%d CE=%d\n", 
+                  SPI_BUS_2_SCK, SPI_BUS_2_MISO, SPI_BUS_2_MOSI, VSPI_CSN_PIN, VSPI_CE_PIN);
+    vp = new SPIClass(SPI_BUS_2_NUM);
+    if ( vp )
+    {
+      const int csn2 = VSPI_CSN_PIN;
+      const int ce2  = VSPI_CE_PIN;
+      pinMode(csn2, OUTPUT);
+      digitalWrite(csn2, HIGH);
+      pinMode(ce2, OUTPUT);
+      digitalWrite(ce2, LOW);
+
+      vp->begin(SPI_BUS_2_SCK, SPI_BUS_2_MISO, SPI_BUS_2_MOSI, -1);
+      vp->setFrequency(16000000);
+      vp->setBitOrder(MSBFIRST);
+      vp->setDataMode(SPI_MODE0);
+      yield();
+      delay(2);
+
+      auto vReadReg = [&](uint8_t reg) {
+        vp->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+        digitalWrite(csn2, LOW);
+        vp->transfer(0x00 | reg);
+        uint8_t val = vp->transfer(0xFF);
+        digitalWrite(csn2, HIGH);
+        vp->endTransaction();
+        yield();
+        return val;
+      };
+      auto vWriteReg = [&](uint8_t reg, uint8_t val) {
+        vp->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+        digitalWrite(csn2, LOW);
+        vp->transfer(0x20 | reg);
+        vp->transfer(val);
+        digitalWrite(csn2, HIGH);
+        vp->endTransaction();
+        yield();
+      };
+
+      uint8_t cfg = vReadReg(0x00);
+      uint8_t st0 = vReadReg(0x07);
+      uint8_t ch0 = vReadReg(0x05);
+
+      vWriteReg(0x05, 0x33);
+      uint8_t rb = vReadReg(0x05);
+      bool csn2_ok = (rb == 0x33);
+      if ( csn2_ok )
+      {
+        vWriteReg(0x05, 0x44);
+        rb = vReadReg(0x05);
+        csn2_ok = (rb == 0x44);
+      }
+      Serial.printf("[SCAN] Bus2 raw CONFIG=0x%02X STATUS=0x%02X RF_CH=0x%02X readback=0x%02X csn_ok=%d\n", cfg, st0, ch0, rb, csn2_ok ? 1 : 0);
+
+      if ( !csn2_ok )
+      {
+        Serial.printf("[SCAN] Bus2 FAIL: radio non risponde su CSN=%d - controllare alimentazione 3.3V, GND, SCK=%d MISO=%d MOSI=%d CSN=%d\n", csn2, SPI_BUS_2_SCK, SPI_BUS_2_MISO, SPI_BUS_2_MOSI, csn2);
+      }
+      else
+      {
+        vWriteReg(0x01, 0x00);
+        vWriteReg(0x00, 0x0E);
+        delay(5);
+        vWriteReg(0x07, 0x70);
+
+        vp->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+        digitalWrite(csn2, LOW);
+        vp->transfer(0xE1); // FLUSH_TX
+        digitalWrite(csn2, HIGH);
+        digitalWrite(csn2, LOW);
+        vp->transfer(0xA0); // W_TX_PAYLOAD
+        vp->transfer(0x55);
+        digitalWrite(csn2, HIGH);
+        vp->endTransaction();
+        yield();
+
+        uint8_t fifo_before = vReadReg(0x17);
+        digitalWrite(ce2, HIGH);
+        delayMicroseconds(500);
+        digitalWrite(ce2, LOW);
+        delay(5);
+
+        uint8_t st         = vReadReg(0x07);
+        uint8_t fifo_after = vReadReg(0x17);
+        bool ce_ok = (st & 0x20) != 0 || (((fifo_before & 0x10) == 0) && ((fifo_after & 0x10) != 0));
+        Serial.printf("[SCAN] Bus2 CE=%d test STATUS=0x%02X FIFO prima=0x%02X dopo=0x%02X ce_ok=%d\n", ce2, st, fifo_before, fifo_after, ce_ok ? 1 : 0);
+
+        if ( ce_ok )
+        {
+          ce_pins[ce_pins_count]   = ce2;
+          csn_pins[csn_pins_count] = csn2;
+          ce_pins_count++;
+          csn_pins_count++;
+          Serial.printf("[SCAN] Bus2 modulo OK: CE=%d CSN=%d\n", ce2, csn2);
+        }
+        else
+        {
+          Serial.printf("[SCAN] Bus2 FAIL: CSN=%d risponde ma CE=%d non innesca la trasmissione - controllare filo CE (GPIO%d), GND e alimentazione radio\n", csn2, ce2, ce2);
+        }
+      }
+    }
+    else
+    {
+      Serial.printf("[SCAN] Bus2 FAIL: impossibile creare l'interfaccia SPI\n");
+    }
+  }
+  
+  // Assign SPI bus indices for found radios
+  // Primary bus radios (first csn_pins_count from bus 1 scan) get index 0
+  // Secondary bus radio (if found) gets index 1
+  for (int i = 0; i < ce_pins_count; i++) {
+    if (i < csn_pins_count - (spi_mode == 1 && ce_pins_count > csn_pins_count - 1 ? 1 : 0)) {
+      radio_spi_bus[i] = 0; // primary bus
+    } else {
+      radio_spi_bus[i] = 1; // secondary bus
+    }
   }
 
   nrf24_count = ce_pins_count;
+
+  Serial.printf("[SCAN] moduli nRF24 trovati: %d\n", nrf24_count);
+  for ( int i = 0; i < nrf24_count; i++ )
+    Serial.printf("[SCAN] modulo %d: CE=%d CSN=%d bus=%d\n", i, ce_pins[i], csn_pins[i], radio_spi_bus[i]);
 
   prefs.putBytes("nRF24_ce_pins", ce_pins, sizeof(ce_pins));
   prefs.putBytes("nRF24_csn_pins", csn_pins, sizeof(csn_pins));
   prefs.putInt("nRF24_count", nrf24_count);
 
+  yield();  
+  delayMicroseconds(100);
+  
   HSPI_deinit();
 }
 
@@ -1816,14 +1968,17 @@ void setup()
 
   prefs.begin("configs", false);
 
-  disableCore0WDT();
+  // NOTE: do NOT call disableCore0WDT()/disableCore1WDT() here.
+  // Removing the idle tasks from the Task WDT makes the IDF idle hook keep
+  // calling esp_task_wdt_reset() for unsubscribed tasks, flooding UART0 with
+  // "esp_task_wdt_reset(...): task not found" and starving Serial output
+  // (verified on hardware: boot stalled right after those calls).
 
   pinMode(2, OUTPUT);
   digitalWrite(2, LOW);
 
   handlenRF24Init();
-  if ( nrf24_count == 0 )
-    handlenRF24Scan();
+  handlenRF24Scan(); // scansione permanente HSPI+VSPI a ogni boot: diagnostica cablaggio su schede nuove ([SCAN])
 
   bluetooth_jam_method = prefs.getInt("bt_configs", 0);
   drone_jam_method     = prefs.getInt("drone_configs", 1);
@@ -1874,17 +2029,12 @@ void setup()
     ssid     = prefs.getString("ssid", default_ssid);
     password = prefs.getString("password", default_password);
 
-    WiFi.mode(WIFI_AP);
-    delay(100);
-
-    if ( WiFi.softAP(ssid.c_str(), password.c_str()) )
-    {
-      IPAddress apIp = WiFi.softAPIP();
-      if ( apIp != IPAddress((uint32_t)0) )
-      {
-        dnsServerStarted = dnsServer.start(53, "*", apIp);
-      }
-    }
+    // Only register the routes here. The AP itself, DNS and the HTTP
+    // server are started after the boot Wi-Fi scan further down: that
+    // scan switches the radio to WIFI_STA (softAPdisconnect + mode
+    // change), which destroys the AP netif started here and leaves
+    // the DNS/HTTP bindings pointing at a dead interface, so the
+    // "jammer" network never (re)appeared after boot.
 
     server.on("/", handleRoot);
     server.on("/bluetooth_jam", []() { jamHandler(bluetooth_jam, String("Bluetooth Jamming"), decodeLZSS((SCREEN_HEIGHT == 64) ? bitmap_bluetooth_jam_64 : bitmap_bluetooth_jam_32), true, false); });
@@ -1948,9 +2098,6 @@ void setup()
     );
 
     server.on("/set_settings", []() { handlerSetSettings(); });
-
-    server.begin();
-    webServerStarted = true;
   }
   Serial.println(logotype + "\n\n");
 
@@ -1964,7 +2111,10 @@ void setup()
   btnNext.setTimeout(600);
   btnPrevious.setTimeout(600);
 
+#ifndef DISABLE_DISPLAY
+  Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN); // pin I2C OLED configurabili in config.h
   display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+#endif
 
   if ( SCREEN_HEIGHT == 32 )
   {
@@ -2010,6 +2160,30 @@ void setup()
     delay(1000);
   }
   Serial.println("  Finded " + String(networks) + " APs");
+
+  // Start the AP only now, after the boot scan above switched the radio
+  // to WIFI_STA: startAccessPoint() re-enables AP_STA + SoftAP, then DNS
+  // and HTTP are bound to the final AP interface.
+  if ( access_point == 0 )
+  {
+    if ( startAccessPoint() )
+    {
+      IPAddress apIp = WiFi.softAPIP();
+      if ( apIp != IPAddress((uint32_t)0) )
+      {
+        dnsServerStarted = dnsServer.start(53, "*", apIp);
+      }
+      server.begin();
+      webServerStarted = true;
+      Serial.printf("  AP ready: ssid=\"%s\" password=\"%s\" ip=%s dns=%d http=%d\n",
+                    ssid.c_str(), password.c_str(), apIp.toString().c_str(),
+                    dnsServerStarted ? 1 : 0, webServerStarted ? 1 : 0);
+    }
+    else
+    {
+      Serial.println("  AP FAILED to start: network \"jammer\" will not be visible");
+    }
+  }
 
   Serial.println("  help ==> Displays a list of available commands\n");
 
@@ -2162,4 +2336,5 @@ void loop()
       updateDisplay(menu_number);
     }
   }
+  yield();
 }

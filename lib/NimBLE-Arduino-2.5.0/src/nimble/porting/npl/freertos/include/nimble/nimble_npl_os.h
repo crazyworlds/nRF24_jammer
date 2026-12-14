@@ -412,6 +412,7 @@ typedef uint32_t ble_npl_time_t;
 typedef int32_t ble_npl_stime_t;
 
 struct ble_npl_event {
+    void *event;
     bool queued;
     ble_npl_event_fn *fn;
     void *arg;
