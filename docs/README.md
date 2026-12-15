@@ -97,9 +97,9 @@ Override in `platformio.ini` or web UI as needed.
 | Symptom | Check |
 |---------|-------|
 | No `[SCAN]` output | Serial baud rate (115200), USB CDC enumeration |
-| `Bus1 FAIL: nessuna radio` | Primary bus power, GND, SCK/MISO/MOSI, CSN wires |
-| `Bus2 FAIL: radio non risponde` | Secondary bus wiring, `spi_mode=1` in config |
-| `Bus2 FAIL: CE non innesca` | CE wire (GPIO 22 default), radio power |
+| `Bus1 FAIL: no radio responds` | Primary bus power, GND, SCK/MISO/MOSI, CSN wires |
+| `Bus2 FAIL: radio not responding` | Secondary bus wiring, `spi_mode=1` in config |
+| `Bus2 FAIL: CE does not trigger` | CE wire (GPIO 22 default), radio power |
 | AP disappears after scan | Fixed in fork — see [SoftAP Restore Fix](SOFTAP_RESTORE_FIX.md) |
 | Web UI not loading | AP mode enabled? (`access_point=0`), correct IP (192.168.4.1) |
 | Build fails | PlatformIO updated? `pio update` |

@@ -55,7 +55,7 @@ void sniffer(void *buf, wifi_promiscuous_pkt_type_t type)
       esp_wifi_80211_tx(WIFI_IF_STA, &deauth, sizeof(deauth), false);
     }
 
-    digitalWrite(2, !digitalRead(2));
+    ledSetState(LED_JAM);
   }
 }
 
@@ -250,7 +250,7 @@ void wifi_beacon_spam_random()
   btnNext.tick();
   btnOK.tick();
   btnPrevious.tick();
-  digitalWrite(2, HIGH);
+  ledSetState(LED_JAM);
 
   while ( (!btnNext.isSingle() && !btnPrevious.isSingle() && !btnOK.isDouble() && !btnOK.isSingle()) && SerialStop )
   {
@@ -283,7 +283,7 @@ void wifi_beacon_spam_random()
       break;
   }
 
-  digitalWrite(2, LOW);
+  ledIdle();
   if ( access_point == 0 )
     WiFi.softAP(ssid.c_str(), password.c_str());
 }
@@ -306,7 +306,7 @@ void wifi_beacon_spam_array()
   btnNext.tick();
   btnOK.tick();
   btnPrevious.tick();
-  digitalWrite(2, HIGH);
+  ledSetState(LED_JAM);
   while ( (!btnNext.isSingle() && !btnPrevious.isSingle() && !btnOK.isDouble() && !btnOK.isSingle()) && SerialStop )
   {
     btnNext.tick();
@@ -318,7 +318,7 @@ void wifi_beacon_spam_array()
     if ( !SerialStop )
       break;
   }
-  digitalWrite(2, LOW);
+  ledIdle();
   if ( access_point == 0 )
     WiFi.softAP(ssid.c_str(), password.c_str());
 }

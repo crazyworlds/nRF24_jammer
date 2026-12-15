@@ -140,6 +140,7 @@ bool CommandsHandler(String command, bool web_command)
 
   if ( args[0] == "stop" )
   {
+    stopRequested = true; // honoured by jamHandler even if the caller ignores our return value
     printLine("Stopping all attacks...", response, web_command);
     if ( web_command )
       server.send(200, "text/html", response + "ok\n");
@@ -873,12 +874,18 @@ bool handleSetCommand(String *args, int argCount, bool web_command, String &resp
     if ( argCount == 2 )
     {
       printLine("", response, web_command);
-      printLine("Current: " + String(buttons), response, web_command);
+      printLine("Current: " + String(baudrate), response, web_command);
       printLine("Usage: set baudrate <115200>", response, web_command);
       printLine("", response, web_command);
       return true;
     }
     int val = args[2].toInt();
+    // Reject values that would brick the console (0 or out of UART range)
+    if ( val < 1200 || val > 2000000 )
+    {
+      printLine("Baudrate must be between 1200 and 2000000", response, web_command);
+      return true;
+    }
     storeEEPROMAndSet("baudrate", val, baudrate);
     Serial.updateBaudRate(val);
     printLine("Baudrate set to " + String(val), response, web_command);
@@ -1085,9 +1092,9 @@ bool handleSetNrf24Command(String *args, int argCount, bool web_command, String 
     String csnStr = pinPairs[i].substring(comma + 1);
     new_ce[i]     = ceStr.toInt();
     new_csn[i]    = csnStr.toInt();
-    if ( new_ce[i] < 0 || new_ce[i] > 99 || new_csn[i] < 0 || new_csn[i] > 99 )
+    if ( !isValidGpio(new_ce[i]) || !isValidGpio(new_csn[i]) || new_ce[i] == new_csn[i] )
     {
-      printLine("Pin values for module " + String(i) + " must be 0-99", response, web_command);
+      printLine("Invalid pins for module " + String(i) + ": CE/CSN must be distinct, usable GPIOs", response, web_command);
       valid = false;
       break;
     }
@@ -1099,8 +1106,8 @@ bool handleSetNrf24Command(String *args, int argCount, bool web_command, String 
   }
 
   nrf24_count = pairCount;
-  memcpy(ce_pins, 0, sizeof(ce_pins));
-  memcpy(csn_pins, 0, sizeof(csn_pins));
+  memset(ce_pins, 0, sizeof(ce_pins));
+  memset(csn_pins, 0, sizeof(csn_pins));
   for ( int i = 0; i < nrf24_count; i++ )
   {
     ce_pins[i]  = new_ce[i];

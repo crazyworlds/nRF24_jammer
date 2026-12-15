@@ -10,7 +10,8 @@ The fork supports a **fully headless build** — no OLED display, no I²C traffi
 |---------|--------|
 | **Smaller binary** | ~40–60 KB flash savings |
 | **Lower RAM usage** | No display buffers, no GFX/SSD1306 objects |
-| **No I²C bus needed** | Frees GPIO 21/22 (SDA/SCL) for other uses |
+| **No I²C bus needed** | Frees the OLED SDA/SCL GPIOs for other uses |
+| **No buttons needed** | `ENABLE_BUTTONS` defaults to 0, freeing the button GPIOs |
 | **Faster boot** | No display initialization delay |
 | **Lower power** | No OLED current draw (~10–20 mA) |
 | **Headless deployments** | Works in enclosures without display cutout |
@@ -43,8 +44,33 @@ Comment out or remove the define:
 
 Then the firmware will:
 - Include `Adafruit_GFX.h` + `Adafruit_SSD1306.h`
-- Initialize `Wire` on `OLED_SDA_PIN` / `OLED_SCL_PIN` (default 21/22)
+- Initialize `Wire` on `OLED_SDA_PIN` / `OLED_SCL_PIN` (default 21/22 on classic ESP32, 8/7 on S3)
 - Create `Adafruit_SSD1306 display(...)` instance
+- Enable buttons automatically (`ENABLE_BUTTONS` defaults to `ENABLE_OLED`)
+
+---
+
+## Optional Buttons
+
+Both OLED and buttons are optional and driven by two macros in `config.h`:
+
+```cpp
+#ifndef ENABLE_OLED
+#ifdef DISABLE_DISPLAY
+#define ENABLE_OLED 0     // headless -> no OLED
+#else
+#define ENABLE_OLED 1
+#endif
+#endif
+
+#ifndef ENABLE_BUTTONS
+#define ENABLE_BUTTONS ENABLE_OLED   // no screen -> no physical menu
+#endif
+```
+
+When `ENABLE_BUTTONS == 0`, the `NullButton` stub (`include/Flexible/button_stub.h`)
+replaces `GButton`, so the button GPIOs are never defined and stay free.
+Override from `platformio.ini` if needed, e.g. `-DENABLE_BUTTONS=1`.
 
 ---
 

@@ -27,6 +27,31 @@ void DeinitRadios(bool stopConstCarrier)
     }
   }
 }
+
+// Channel partitioning is constant while a jam task runs: cache the division
+// by nrf24_count instead of recomputing it in every loop iteration.
+struct ChannelSplit
+{
+  int base;
+  int rem;
+};
+
+static ChannelSplit splitChannels(int total)
+{
+  static int          cachedTotal = -1;
+  static int          cachedCount = -1;
+  static ChannelSplit cached      = {0, 0};
+
+  if ( total != cachedTotal || nrf24_count != cachedCount )
+  {
+    cachedTotal = total;
+    cachedCount = nrf24_count;
+    cached.base = (nrf24_count > 0) ? total / nrf24_count : 0;
+    cached.rem  = (nrf24_count > 0) ? total % nrf24_count : 0;
+  }
+  return cached;
+}
+
 // Initialize a single SPI bus with given pins
 static void initSpiBus(SPIClass *&spi, int bus_num, int sck, int miso, int mosi)
 {
@@ -50,7 +75,7 @@ static void initRadio(RF24 *radio, SPIClass *spi)
   radio->setAutoAck(false);
   radio->stopListening();
   radio->setRetries(0, 0);
-  radio->setPayloadSize(5);
+  radio->setPayloadSize(32);
   radio->setAddressWidth(3);
   
   switch (nrf_pa) {
@@ -84,14 +109,16 @@ void HSPI_init()
   // radio_spi_bus[i] = 0 -> primary bus (hp), 1 -> secondary bus (vp)
   for (int i = 0; i < nrf24_count; i++) {
     int bus_idx = radio_spi_bus[i];
-    SPIClass *spi = (bus_idx == 0) ? hp : vp;
-    
+    // If the secondary bus could not be created, drive its radios from the
+    // primary bus instead of leaving them uninitialized.
+    SPIClass *spi = (bus_idx == 0 || vp == nullptr) ? hp : vp;
+
     if (radios[i] && spi) {
       initRadio(radios[i], spi);
     }
   }
   
-  digitalWrite(2, HIGH);
+  ledSetState(LED_JAM);
 }
 
 // Special function to initialize only HSPI - useful for scanning operations
@@ -118,7 +145,7 @@ void HSPI_deinit()
     delete vp;
     vp = nullptr;
   }
-  digitalWrite(2, LOW);
+  ledIdle();
 }
 void bluetooth_jam(void *param)
 {
@@ -132,14 +159,17 @@ void bluetooth_jam(void *param)
       if ( bluetooth_jam_method == 0 )
       {
         int total_channels = 21;
-        int base           = total_channels / nrf24_count;
-        int rem            = total_channels % nrf24_count;
+        ChannelSplit sp    = splitChannels(total_channels);
+        int base           = sp.base;
+        int rem            = sp.rem;
         int max_count      = base + (rem > 0 ? 1 : 0);
 
         for ( int i = 0; i < max_count; i++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             int gi  = grp.indices[j];
             int cnt = base + (gi < rem ? 1 : 0);
             int off = gi * base + (gi < rem ? gi : rem);
@@ -148,30 +178,34 @@ void bluetooth_jam(void *param)
               radios[gi]->setChannel(bluetooth_channels[off + i]);
             }
           }
-          delayMicroseconds(jam_delay);
+          if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
         }
       }
       if ( bluetooth_jam_method == 1 )
       {
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           int random_channel = random(80);
           radios[grp.indices[j]]->setChannel(random_channel);
         }
 
-        delayMicroseconds(jam_delay);
+        if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
       }
       if ( bluetooth_jam_method == 2 )
       {
         int total_channels = 80;
-        int base           = total_channels / nrf24_count;
-        int rem            = total_channels % nrf24_count;
+        ChannelSplit sp    = splitChannels(total_channels);
+        int base           = sp.base;
+        int rem            = sp.rem;
         int max_count      = base + (rem > 0 ? 1 : 0);
 
         for ( int i = 0; i < max_count; i++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             int gi  = grp.indices[j];
             int cnt = base + (gi < rem ? 1 : 0);
             int off = gi * base + (gi < rem ? gi : rem);
@@ -180,7 +214,7 @@ void bluetooth_jam(void *param)
               radios[gi]->setChannel(off + i);
             }
           }
-          delayMicroseconds(jam_delay);
+          if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
         }
       }
     }
@@ -190,12 +224,14 @@ void bluetooth_jam(void *param)
       {
         for ( int ch = 0; ch < 21; ch++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             radios[grp.indices[j]]->setChannel(bluetooth_channels[ch]);
           }
 
-          delayMicroseconds(jam_delay);
+          if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
         }
       }
       if ( bluetooth_jam_method == 1 )
@@ -203,21 +239,24 @@ void bluetooth_jam(void *param)
         int random_channel = random(80);
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           radios[grp.indices[j]]->setChannel(random_channel);
         }
 
-        delayMicroseconds(jam_delay);
+        if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
       }
       if ( bluetooth_jam_method == 2 )
       {
         for ( int ch = 0; ch < 80; ch++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             radios[grp.indices[j]]->setChannel(ch);
           }
 
-          delayMicroseconds(jam_delay);
+          if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
         }
       }
     }
@@ -237,23 +276,27 @@ void drone_jam(void *param)
       {
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           int random_channel = random(125);
           radios[grp.indices[j]]->setChannel(random_channel);
         }
 
-        delayMicroseconds(jam_delay);
+        if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
       }
       if ( drone_jam_method == 1 )
       {
         int total_channels = 125;
-        int base           = total_channels / nrf24_count;
-        int rem            = total_channels % nrf24_count;
+        ChannelSplit sp    = splitChannels(total_channels);
+        int base           = sp.base;
+        int rem            = sp.rem;
         int max_count      = base + (rem > 0 ? 1 : 0);
 
         for ( int i = 0; i < max_count; i++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             int gi  = grp.indices[j];
             int cnt = base + (gi < rem ? 1 : 0);
             int off = gi * base + (gi < rem ? gi : rem);
@@ -262,7 +305,7 @@ void drone_jam(void *param)
               radios[gi]->setChannel(off + i);
             }
           }
-          delayMicroseconds(jam_delay);
+          if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
         }
       }
     }
@@ -273,21 +316,24 @@ void drone_jam(void *param)
         int random_channel = random(125);
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           radios[grp.indices[j]]->setChannel(random_channel);
         }
 
-        delayMicroseconds(jam_delay);
+        if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
       }
       if ( drone_jam_method == 1 )
       {
         for ( int ch = 0; ch < 125; ch++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             radios[grp.indices[j]]->setChannel(ch);
           }
 
-          delayMicroseconds(jam_delay);
+          if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
         }
       }
     }
@@ -304,15 +350,18 @@ void ble_advertising_jam(void *param)
     if ( Separate_or_together == 0 )
     {
       int total_channels = 3;
-      int base           = total_channels / nrf24_count;
-      int rem            = total_channels % nrf24_count;
+      ChannelSplit sp    = splitChannels(total_channels);
+      int base           = sp.base;
+      int rem            = sp.rem;
       for ( int j = 0; j < nradios; j++ )
       {
+        if ( stopJam ) break;
         int gi    = grp.indices[j];
         int count = base + (gi < rem ? 1 : 0);
         int off   = gi * base + (gi < rem ? gi : rem);
         for ( int i = 0; i < count; i++ )
         {
+          if ( stopJam ) break;
           radios[gi]->setChannel(ble_channels[off + i]);
           radios[gi]->writeFast(&jam_text, sizeof(jam_text));
         }
@@ -322,8 +371,10 @@ void ble_advertising_jam(void *param)
     {
       for ( int ch = 0; ch < 3; ch++ )
       {
+        if ( stopJam ) break;
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           radios[grp.indices[j]]->setChannel(ble_channels[ch]);
           radios[grp.indices[j]]->writeFast(&jam_text, sizeof(jam_text));
         }
@@ -342,14 +393,17 @@ void ble_data_jam(void *param)
     if ( Separate_or_together == 0 )
     {
       int total_channels = 40;
-      int base           = total_channels / nrf24_count;
-      int rem            = total_channels % nrf24_count;
+      ChannelSplit sp    = splitChannels(total_channels);
+      int base           = sp.base;
+      int rem            = sp.rem;
       int max_count      = base + (rem > 0 ? 1 : 0);
 
       for ( int i = 0; i < max_count; i++ )
       {
+        if ( stopJam ) break;
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           int gi  = grp.indices[j];
           int cnt = base + (gi < rem ? 1 : 0);
           int off = gi * base + (gi < rem ? gi : rem);
@@ -358,19 +412,21 @@ void ble_data_jam(void *param)
             radios[gi]->setChannel(2 + (off + i) * 2);
           }
         }
-        delayMicroseconds(jam_delay);
+        if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
       }
     }
     else
     {
       for ( int ch = 2; ch <= 80; ch += 2 )
       {
+        if ( stopJam ) break;
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           radios[grp.indices[j]]->setChannel(ch);
         }
 
-        delayMicroseconds(jam_delay);
+        if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
       }
     }
   }
@@ -385,19 +441,23 @@ void wifi_jam(void *param)
   {
     for ( int channel = 0; channel < 14; channel++ )
     {
+      if ( stopJam ) break;
       if ( Separate_or_together == 0 )
       {
         int total_channels = 23;
-        int base           = total_channels / nrf24_count;
-        int rem            = total_channels % nrf24_count;
+        ChannelSplit sp    = splitChannels(total_channels);
+        int base           = sp.base;
+        int rem            = sp.rem;
         int ch_base        = (channel * 5) + 1;
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           int gi    = grp.indices[j];
           int count = base + (gi < rem ? 1 : 0);
           int off   = gi * base + (gi < rem ? gi : rem);
           for ( int i = 0; i < count; i++ )
           {
+            if ( stopJam ) break;
             radios[gi]->setChannel(ch_base + off + i);
             radios[gi]->writeFast(&jam_text, sizeof(jam_text));
           }
@@ -407,8 +467,10 @@ void wifi_jam(void *param)
       {
         for ( int ch = (channel * 5) + 1; ch <= (channel * 5) + 23; ch++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             radios[grp.indices[j]]->setChannel(ch);
             radios[grp.indices[j]]->writeFast(&jam_text, sizeof(jam_text));
           }
@@ -434,22 +496,26 @@ void wifi_scan_jam(void *param)
 
     for ( int chIndex = 0; chIndex < NumberChannels; chIndex++ )
     {
+      if ( stopJam ) break;
       int wifiChannel = WiFiScanChannels[chIndex];
 
       if ( Separate_or_together == 0 )
       {
         int total_channels = 23;
-        int base           = total_channels / nrf24_count;
-        int rem            = total_channels % nrf24_count;
+        ChannelSplit sp    = splitChannels(total_channels);
+        int base           = sp.base;
+        int rem            = sp.rem;
         int ch_base        = ((wifiChannel - 1) * 5) + 1;
 
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           int gi    = grp.indices[j];
           int count = base + (gi < rem ? 1 : 0);
           int off   = gi * base + (gi < rem ? gi : rem);
           for ( int i = 0; i < count; i++ )
           {
+            if ( stopJam ) break;
             int ch = ch_base + off + i;
             if ( ch >= 1 && ch <= 125 )
             {
@@ -463,8 +529,10 @@ void wifi_scan_jam(void *param)
       {
         for ( int ch = ((wifiChannel - 1) * 5) + 1; ch <= ((wifiChannel - 1) * 5) + 23; ch++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             if ( ch >= 1 && ch <= 125 )
             {
               radios[grp.indices[j]]->setChannel(ch);
@@ -488,16 +556,19 @@ void wifi_channel(void *param)
     if ( Separate_or_together == 0 )
     {
       int total_channels = 23;
-      int base           = total_channels / nrf24_count;
-      int rem            = total_channels % nrf24_count;
+      ChannelSplit sp    = splitChannels(total_channels);
+      int base           = sp.base;
+      int rem            = sp.rem;
       int ch_base        = (global_ch1 * 5) + 1;
       for ( int j = 0; j < nradios; j++ )
       {
+        if ( stopJam ) break;
         int gi    = grp.indices[j];
         int count = base + (gi < rem ? 1 : 0);
         int off   = gi * base + (gi < rem ? gi : rem);
         for ( int i = 0; i < count; i++ )
         {
+          if ( stopJam ) break;
           radios[gi]->setChannel(ch_base + off + i);
           radios[gi]->writeFast(&jam_text, sizeof(jam_text));
         }
@@ -507,8 +578,10 @@ void wifi_channel(void *param)
     {
       for ( int ch = (global_ch1 * 5) + 1; ch <= (global_ch1 * 5) + 23; ch++ )
       {
+        if ( stopJam ) break;
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           radios[grp.indices[j]]->setChannel(ch);
           radios[grp.indices[j]]->writeFast(&jam_text, sizeof(jam_text));
         }
@@ -526,19 +599,23 @@ void zigbee_jam(void *param)
   {
     for ( int channel = 11; channel < 27; channel++ )
     {
+      if ( stopJam ) break;
       if ( Separate_or_together == 0 )
       {
         int total_channels = 3;
-        int base           = total_channels / nrf24_count;
-        int rem            = total_channels % nrf24_count;
+        ChannelSplit sp    = splitChannels(total_channels);
+        int base           = sp.base;
+        int rem            = sp.rem;
         int ch_base        = 4 + 5 * (channel - 11);
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           int gi    = grp.indices[j];
           int count = base + (gi < rem ? 1 : 0);
           int off   = gi * base + (gi < rem ? gi : rem);
           for ( int i = 0; i < count; i++ )
           {
+            if ( stopJam ) break;
             radios[gi]->setChannel(ch_base + off + i);
             radios[gi]->writeFast(&jam_text, sizeof(jam_text));
           }
@@ -548,8 +625,10 @@ void zigbee_jam(void *param)
       {
         for ( int ch = 4 + 5 * (channel - 11); ch <= (5 + 5 * (channel - 11)) + 2; ch++ )
         {
+          if ( stopJam ) break;
           for ( int j = 0; j < nradios; j++ )
           {
+            if ( stopJam ) break;
             radios[grp.indices[j]]->setChannel(ch);
             radios[grp.indices[j]]->writeFast(&jam_text, sizeof(jam_text));
           }
@@ -569,14 +648,17 @@ void misc_jam(void *param)
     if ( Separate_or_together == 0 )
     {
       int total_channels = global_ch2 - global_ch1 + 1;
-      int base           = total_channels / nrf24_count;
-      int rem            = total_channels % nrf24_count;
+      ChannelSplit sp    = splitChannels(total_channels);
+      int base           = sp.base;
+      int rem            = sp.rem;
       int max_count      = base + (rem > 0 ? 1 : 0);
 
       for ( int i = 0; i < max_count; i++ )
       {
+        if ( stopJam ) break;
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           int gi  = grp.indices[j];
           int cnt = base + (gi < rem ? 1 : 0);
           int off = gi * base + (gi < rem ? gi : rem);
@@ -591,7 +673,7 @@ void misc_jam(void *param)
         }
         if ( misc_jam_method == 0 )
         {
-          delayMicroseconds(jam_delay);
+          if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
         }
       }
     }
@@ -599,8 +681,10 @@ void misc_jam(void *param)
     {
       for ( int ch = global_ch1; ch <= global_ch2; ch++ )
       {
+        if ( stopJam ) break;
         for ( int j = 0; j < nradios; j++ )
         {
+          if ( stopJam ) break;
           radios[grp.indices[j]]->setChannel(ch);
           if ( misc_jam_method == 1 )
           {
@@ -609,7 +693,7 @@ void misc_jam(void *param)
         }
 
         if ( misc_jam_method == 0 )
-          delayMicroseconds(jam_delay);
+          if ( jam_delay > 0 ) delayMicroseconds(jam_delay);
       }
     }
   }
@@ -620,9 +704,13 @@ bool jamHandler(void (*action)(void *), String htmlResponse, const unsigned char
 {
   (void)htmlResponse;
 
+  if ( jamRunning )
+    return false; // a jam session is already active
+
   global_ch1              = ch1;
   global_ch2              = ch2;
   stopJam                 = false;
+  stopRequested           = false;
   TaskHandle_t TaskHandle = NULL;
   TaskHandle_t TaskHandleVspi = NULL;
   bool parallel = false;
@@ -647,8 +735,23 @@ bool jamHandler(void (*action)(void *), String htmlResponse, const unsigned char
     NumberChannels = scan_wifi_APs(WiFiScanChannels, true);
   }
 
+  if ( nrf24_count <= 0 )
+  {
+    // No radios detected: nothing to jam, avoid divide-by-zero in partition math
+    Serial.println("[JAM] No radio detected, cannot start jamming");
+    updateDisplay(menu_number);
+    return true;
+  }
+
   InitRadios();
   HSPI_init();
+  if ( !hp )
+  {
+    Serial.println("[JAM] SPI bus init failed, cannot start jamming");
+    DeinitRadios(false);
+    updateDisplay(menu_number);
+    return true;
+  }
   if ( isMisc )
   {
     if ( misc_jam_method != 1 )
@@ -668,15 +771,6 @@ bool jamHandler(void (*action)(void *), String htmlResponse, const unsigned char
         radios[j]->startConstCarrier(static_cast<rf24_pa_dbm_e>(nrf_pa_level), 45);
       }
     }
-  }
-
-  if ( nrf24_count <= 0 )
-  {
-    // No radios detected: nothing to jam, avoid divide-by-zero in partition math
-    Serial.println("[JAM] Nessuna radio rilevata, impossibile avviare il jamming");
-    HSPI_deinit();
-    updateDisplay(menu_number);
-    return true;
   }
 
   // Build the radio groups used by the jam tasks.
@@ -712,6 +806,7 @@ bool jamHandler(void (*action)(void *), String htmlResponse, const unsigned char
   btnPrevious.tick();
   bool SerialStop = true;
   bool exit       = false;
+  jamRunning      = true;
 
   while ( !exit && SerialStop )
   {
@@ -720,6 +815,11 @@ bool jamHandler(void (*action)(void *), String htmlResponse, const unsigned char
     btnOK.tick();
     btnPrevious.tick();
     SerialStop = SerialCommands();
+    if ( stopRequested )
+    {
+      stopRequested = false;
+      SerialStop    = false;
+    }
 
     if ( btnOK.isSingle() )
     {
@@ -742,6 +842,7 @@ bool jamHandler(void (*action)(void *), String htmlResponse, const unsigned char
 
   TaskHandle     = NULL;
   TaskHandleVspi = NULL;
+  jamRunning     = false;
 
   if ( isMisc )
   {

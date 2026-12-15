@@ -178,9 +178,9 @@ Change requires reboot to take effect (tasks created at jam start).
 ### Serial Log Indicators
 
 ```
-[SCAN] moduli nRF24 trovati: 2
-[SCAN] modulo 0: CE=4 CSN=5 bus=0
-[SCAN] modulo 1: CE=22 CSN=21 bus=1
+[SCAN] nRF24 modules found: 2
+[SCAN] module 0: CE=4 CSN=5 bus=0
+[SCAN] module 1: CE=22 CSN=21 bus=1
 ```
 
 During jamming (with debug enabled in jam functions):

@@ -216,16 +216,16 @@ These are stored in Preferences and persist across reboots.
 
 | Log Message | Meaning | Action |
 |-------------|---------|--------|
-| `[SCAN] Bus2 FAIL: radio non risponde su CSN=21` | Secondary radio not detected | Check wiring, 3.3V, GND, CSN pin |
-| `[SCAN] Bus2 FAIL: CE non innesca` | CSN works but CE fails | Check CE wire (GPIO 22), radio power |
-| `[SCAN] Bus2 FAIL: impossibile creare l'interfaccia SPI` | SPIClass init failed | Check `SPI_BUS_2_NUM` (3), pin conflicts |
+| `[SCAN] Bus2 FAIL: radio not responding on CSN=21` | Secondary radio not detected | Check wiring, 3.3V, GND, CSN pin |
+| `[SCAN] Bus2 FAIL: CE does not trigger` | CSN works but CE fails | Check CE wire (GPIO 22), radio power |
+| `[SCAN] Bus2 FAIL: cannot create SPI interface` | SPIClass init failed | Check `SPI_BUS_2_NUM` (3), pin conflicts |
 | `spi_mode=1` but only 1 radio found | Second radio missing or miswired | Verify secondary bus wiring |
 
 ### Debug Steps
 
 1. Open serial monitor (115200 baud)
 2. Reset board — watch `[SCAN]` output
-3. Verify both buses show `modulo OK`
+3. Verify both buses show `module OK`
 4. If secondary fails, test with `spi_mode=0` to isolate primary bus
 5. Check `radio_spi_bus[]` assignment in final scan summary
 

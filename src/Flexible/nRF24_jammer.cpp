@@ -82,6 +82,21 @@ void handlerSetSettings()
   access_point         = server.arg("ap").toInt();
   jam_delay            = server.arg("delay").toInt();
 
+  // Clamp settings coming from the web form/API: an out-of-range jam_delay
+  // (or negative value cast to uint32) would stall or freeze the jam tasks.
+  jam_delay            = constrain(jam_delay, 0, 10000);
+  nrf_pa               = constrain(nrf_pa, 0, 3);
+  buttons              = constrain(buttons, 0, 2);
+  Separate_or_together = constrain(Separate_or_together, 0, 1);
+  bluetooth_jam_method = constrain(bluetooth_jam_method, 0, 2);
+  drone_jam_method     = constrain(drone_jam_method, 0, 1);
+  misc_jam_method      = constrain(misc_jam_method, 0, 1);
+  display_setting      = constrain(display_setting, 0, 1);
+  logo                 = constrain(logo, 0, 1);
+  access_point         = (access_point != 0) ? 1 : 0;
+  SCREEN_HEIGHT        = (SCREEN_HEIGHT == 32) ? 32 : 64;
+  baudrate             = constrain(baudrate, 1200, 2000000);
+
   String beacon_list = server.arg("beacon");
   String ce_list     = server.arg("ce");
   String csn_list    = server.arg("csn");
@@ -113,9 +128,22 @@ void handlerSetSettings()
     return count;
   };
 
-  nrf24_count = parseTokens(ce_list, [](const String &token, int idx) { ce_pins[idx] = token.toInt(); }, 30);
+  int ceCount  = parseTokens(ce_list, [](const String &token, int idx) { ce_pins[idx] = token.toInt(); }, 30);
+  int csnCount = parseTokens(csn_list, [](const String &token, int idx) { csn_pins[idx] = token.toInt(); }, 30);
 
-  parseTokens(csn_list, [](const String &token, int idx) { csn_pins[idx] = token.toInt(); }, 30);
+  // Keep only valid, distinct CE/CSN pairs (invalid entries from the form are dropped)
+  int pairCount = min(ceCount, csnCount);
+  int validCount = 0;
+  for ( int i = 0; i < pairCount; i++ )
+  {
+    if ( isValidGpio(ce_pins[i]) && isValidGpio(csn_pins[i]) && ce_pins[i] != csn_pins[i] )
+    {
+      ce_pins[validCount]  = ce_pins[i];
+      csn_pins[validCount] = csn_pins[i];
+      validCount++;
+    }
+  }
+  nrf24_count = validCount;
 
   memset(SSIDs_Array, 0, sizeof(SSIDs_Array));
   parseTokens(beacon_list, [](const String &token, int idx) {
@@ -165,6 +193,8 @@ void handlerSetSettings()
 void handlenRF24Init()
 {
   nrf24_count = prefs.getInt("nRF24_count", 0);
+  if ( nrf24_count < 0 || nrf24_count > (int)(sizeof(ce_pins) / sizeof(ce_pins[0])) )
+    nrf24_count = 0;
 
   prefs.getBytes("nRF24_ce_pins", ce_pins, sizeof(ce_pins));
   prefs.getBytes("nRF24_csn_pins", csn_pins, sizeof(csn_pins));
@@ -172,9 +202,17 @@ void handlenRF24Init()
 
 void handlenRF24Scan()
 {
-  // Scansione SPI bus primario + secondario (se spi_mode=1) a ogni boot.
-  // Log con prefisso [SCAN] indica quale bus/pin funziona o fallisce.
-  Serial.printf("\n[SCAN] SPI Bus 1 (primario) SCK=%d MISO=%d MOSI=%d\n", SPI_BUS_1_SCK, SPI_BUS_1_MISO, SPI_BUS_1_MOSI);
+  // Scan primary + secondary SPI bus (if spi_mode=1) at every boot.
+  // [SCAN] log lines report which bus/pin works or fails.
+  delay(20); // let the 3.3V rail settle after power-up/reset
+
+  // Clear previous results: stale entries would also confuse CE pairing
+  // (std::find scans the whole array, not just the live range).
+  memset(ce_pins, 0, sizeof(ce_pins));
+  memset(csn_pins, 0, sizeof(csn_pins));
+  memset(radio_spi_bus, 0, sizeof(radio_spi_bus));
+
+  Serial.printf("\n[SCAN] SPI Bus 1 (primary) SCK=%d MISO=%d MOSI=%d\n", SPI_BUS_1_SCK, SPI_BUS_1_MISO, SPI_BUS_1_MOSI);
   
   // Initialize primary SPI bus
   hp = new SPIClass(SPI_BUS_1_NUM);
@@ -188,7 +226,17 @@ void handlenRF24Scan()
   }
 
   auto isSafePin = [&](int pin) {
-    return isValidGpio(pin);
+    if (!isValidGpio(pin)) return false;
+    // Do not drive pins already used by the UI: the scan would leave them
+    // as OUTPUT and GButton (INPUT_PULLUP) would always read "pressed".
+#if ENABLE_BUTTONS
+    if (pin == BTN_OK_PIN || pin == BTN_NEXT_PIN || pin == BTN_PREVIOUS_PIN) return false;
+#endif
+#if ENABLE_OLED
+    if (pin == OLED_SDA_PIN || pin == OLED_SCL_PIN) return false;
+#endif
+    if (pin == LED_PIN) return false; // keep the status LED under our control
+    return true;
   };
   
   auto readReg = [&](SPIClass *spi, int csnPin, uint8_t reg) {
@@ -251,9 +299,11 @@ void handlenRF24Scan()
     if ( test != 0x44 )
       continue;
 
+    if ( csn_pins_count >= (int)(sizeof(csn_pins) / sizeof(csn_pins[0])) )
+      break;
     csn_pins[csn_pins_count] = csn;
     csn_pins_count++;
-    Serial.printf("[SCAN] Bus1 CSN=%d risponde (RF_CH readback ok)\n", csn);
+    Serial.printf("[SCAN] Bus1 CSN=%d responds (RF_CH readback ok)\n", csn);
     yield();
     delayMicroseconds(20);  
   }
@@ -281,7 +331,7 @@ void handlenRF24Scan()
   int ce_pins_count = 0;
   if ( csn_pins_count == 0 )
   {
-    Serial.printf("[SCAN] Bus1 FAIL: nessuna radio risponde su nessun CSN - controllare alimentazione 3.3V, GND, SCK=%d MISO=%d MOSI=%d e i fili CSN\n", SPI_BUS_1_SCK, SPI_BUS_1_MISO, SPI_BUS_1_MOSI);
+    Serial.printf("[SCAN] Bus1 FAIL: no radio responds on any CSN - check 3.3V power, GND, SCK=%d MISO=%d MOSI=%d and CSN wires\n", SPI_BUS_1_SCK, SPI_BUS_1_MISO, SPI_BUS_1_MOSI);
   }
   else
   {
@@ -330,10 +380,12 @@ void handlenRF24Scan()
         if ( (status & 0x20) == 0 )
           continue;
 
+        if ( ce_pins_count >= (int)(sizeof(ce_pins) / sizeof(ce_pins[0])) )
+          break;
         ce_pins[ce_pins_count] = ce;
         ce_pins_count++;
-        Serial.printf("[SCAN] Bus1 modulo OK: CE=%d CSN=%d\n", ce, csn_pin);
-        break; // CE abbinato: non testarlo su altri CSN
+        Serial.printf("[SCAN] Bus1 module OK: CE=%d CSN=%d\n", ce, csn_pin);
+        break; // CE paired: do not test it on other CSNs
         
         yield();
       }
@@ -345,15 +397,19 @@ void handlenRF24Scan()
 
   if ( csn_pins_count > 0 && ce_pins_count != csn_pins_count )
   {
-    Serial.printf("[SCAN] Bus1 WARN: %d CSN trovati ma %d CE abbinati - verificare i fili CE\n", csn_pins_count, ce_pins_count);
+    Serial.printf("[SCAN] Bus1 WARN: %d CSN found but %d CE paired - check CE wires\n", csn_pins_count, ce_pins_count);
     if ( ce_pins_count < csn_pins_count )
       csn_pins_count = ce_pins_count;
   }
 
+  // Number of radios found on the primary bus: needed to assign
+  // radio_spi_bus[] correctly even when bus 2 has no modules.
+  const int bus1_radios_count = csn_pins_count;
+
   // Scan secondary bus if spi_mode == 1
   if ( spi_mode == 1 )
   {
-    Serial.printf("\n[SCAN] SPI Bus 2 (secondario) SCK=%d MISO=%d MOSI=%d CSN=%d CE=%d\n", 
+    Serial.printf("\n[SCAN] SPI Bus 2 (secondary) SCK=%d MISO=%d MOSI=%d CSN=%d CE=%d\n", 
                   SPI_BUS_2_SCK, SPI_BUS_2_MISO, SPI_BUS_2_MOSI, VSPI_CSN_PIN, VSPI_CE_PIN);
     vp = new SPIClass(SPI_BUS_2_NUM);
     if ( vp )
@@ -396,20 +452,29 @@ void handlenRF24Scan()
       uint8_t st0 = vReadReg(0x07);
       uint8_t ch0 = vReadReg(0x05);
 
-      vWriteReg(0x05, 0x33);
-      uint8_t rb = vReadReg(0x05);
-      bool csn2_ok = (rb == 0x33);
-      if ( csn2_ok )
+      // Probe up to 3 times: marginal wiring/power can make the first
+      // readback fail even on a healthy module.
+      uint8_t rb       = 0;
+      bool    csn2_ok  = false;
+      for ( int attempt = 0; attempt < 3 && !csn2_ok; attempt++ )
       {
-        vWriteReg(0x05, 0x44);
+        vWriteReg(0x05, 0x33);
         rb = vReadReg(0x05);
-        csn2_ok = (rb == 0x44);
+        csn2_ok = (rb == 0x33);
+        if ( csn2_ok )
+        {
+          vWriteReg(0x05, 0x44);
+          rb = vReadReg(0x05);
+          csn2_ok = (rb == 0x44);
+        }
+        if ( !csn2_ok )
+          delay(5);
       }
       Serial.printf("[SCAN] Bus2 raw CONFIG=0x%02X STATUS=0x%02X RF_CH=0x%02X readback=0x%02X csn_ok=%d\n", cfg, st0, ch0, rb, csn2_ok ? 1 : 0);
 
       if ( !csn2_ok )
       {
-        Serial.printf("[SCAN] Bus2 FAIL: radio non risponde su CSN=%d - controllare alimentazione 3.3V, GND, SCK=%d MISO=%d MOSI=%d CSN=%d\n", csn2, SPI_BUS_2_SCK, SPI_BUS_2_MISO, SPI_BUS_2_MOSI, csn2);
+        Serial.printf("[SCAN] Bus2 FAIL: radio not responding on CSN=%d - check 3.3V power, GND, SCK=%d MISO=%d MOSI=%d CSN=%d\n", csn2, SPI_BUS_2_SCK, SPI_BUS_2_MISO, SPI_BUS_2_MOSI, csn2);
       }
       else
       {
@@ -438,48 +503,67 @@ void handlenRF24Scan()
         uint8_t st         = vReadReg(0x07);
         uint8_t fifo_after = vReadReg(0x17);
         bool ce_ok = (st & 0x20) != 0 || (((fifo_before & 0x10) == 0) && ((fifo_after & 0x10) != 0));
-        Serial.printf("[SCAN] Bus2 CE=%d test STATUS=0x%02X FIFO prima=0x%02X dopo=0x%02X ce_ok=%d\n", ce2, st, fifo_before, fifo_after, ce_ok ? 1 : 0);
+        Serial.printf("[SCAN] Bus2 CE=%d test STATUS=0x%02X FIFO before=0x%02X after=0x%02X ce_ok=%d\n", ce2, st, fifo_before, fifo_after, ce_ok ? 1 : 0);
 
         if ( ce_ok )
         {
-          ce_pins[ce_pins_count]   = ce2;
-          csn_pins[csn_pins_count] = csn2;
-          ce_pins_count++;
-          csn_pins_count++;
-          Serial.printf("[SCAN] Bus2 modulo OK: CE=%d CSN=%d\n", ce2, csn2);
+          if ( ce_pins_count < (int)(sizeof(ce_pins) / sizeof(ce_pins[0])) &&
+               csn_pins_count < (int)(sizeof(csn_pins) / sizeof(csn_pins[0])) )
+          {
+            ce_pins[ce_pins_count]   = ce2;
+            csn_pins[csn_pins_count] = csn2;
+            ce_pins_count++;
+            csn_pins_count++;
+            Serial.printf("[SCAN] Bus2 module OK: CE=%d CSN=%d\n", ce2, csn2);
+          }
         }
         else
         {
-          Serial.printf("[SCAN] Bus2 FAIL: CSN=%d risponde ma CE=%d non innesca la trasmissione - controllare filo CE (GPIO%d), GND e alimentazione radio\n", csn2, ce2, ce2);
+          Serial.printf("[SCAN] Bus2 FAIL: CSN=%d responds but CE=%d does not trigger transmission - check CE wire (GPIO%d), GND and radio power\n", csn2, ce2, ce2);
         }
       }
     }
     else
     {
-      Serial.printf("[SCAN] Bus2 FAIL: impossibile creare l'interfaccia SPI\n");
+      Serial.printf("[SCAN] Bus2 FAIL: cannot create SPI interface\n");
     }
   }
   
   // Assign SPI bus indices for found radios
-  // Primary bus radios (first csn_pins_count from bus 1 scan) get index 0
-  // Secondary bus radio (if found) gets index 1
+  // The first bus1_radios_count radios come from the primary bus (0);
+  // the optional secondary-bus radio, appended later, gets index 1.
   for (int i = 0; i < ce_pins_count; i++) {
-    if (i < csn_pins_count - (spi_mode == 1 && ce_pins_count > csn_pins_count - 1 ? 1 : 0)) {
-      radio_spi_bus[i] = 0; // primary bus
-    } else {
-      radio_spi_bus[i] = 1; // secondary bus
-    }
+    radio_spi_bus[i] = (i < bus1_radios_count) ? 0 : 1;
   }
 
   nrf24_count = ce_pins_count;
 
-  Serial.printf("[SCAN] moduli nRF24 trovati: %d\n", nrf24_count);
+  Serial.printf("[SCAN] nRF24 modules found: %d\n", nrf24_count);
   for ( int i = 0; i < nrf24_count; i++ )
-    Serial.printf("[SCAN] modulo %d: CE=%d CSN=%d bus=%d\n", i, ce_pins[i], csn_pins[i], radio_spi_bus[i]);
+    Serial.printf("[SCAN] module %d: CE=%d CSN=%d bus=%d\n", i, ce_pins[i], csn_pins[i], radio_spi_bus[i]);
 
-  prefs.putBytes("nRF24_ce_pins", ce_pins, sizeof(ce_pins));
-  prefs.putBytes("nRF24_csn_pins", csn_pins, sizeof(csn_pins));
-  prefs.putInt("nRF24_count", nrf24_count);
+  // Persist only when something changed: a full write at every boot would
+  // needlessly wear the NVS flash.
+  int storedCe[30]  = {0};
+  int storedCsn[30] = {0};
+  int storedCount   = prefs.getInt("nRF24_count", -1);
+  prefs.getBytes("nRF24_ce_pins", storedCe, sizeof(storedCe));
+  prefs.getBytes("nRF24_csn_pins", storedCsn, sizeof(storedCsn));
+  if ( storedCount != nrf24_count ||
+       memcmp(storedCe, ce_pins, sizeof(storedCe)) != 0 ||
+       memcmp(storedCsn, csn_pins, sizeof(storedCsn)) != 0 )
+  {
+    prefs.putBytes("nRF24_ce_pins", ce_pins, sizeof(ce_pins));
+    prefs.putBytes("nRF24_csn_pins", csn_pins, sizeof(csn_pins));
+    prefs.putInt("nRF24_count", nrf24_count);
+  }
+
+#if ENABLE_BUTTONS
+  // Restore buttons (the scan drove their GPIOs): idle state.
+  pinMode(BTN_OK_PIN, INPUT_PULLUP);
+  pinMode(BTN_NEXT_PIN, INPUT_PULLUP);
+  pinMode(BTN_PREVIOUS_PIN, INPUT_PULLUP);
+#endif
 
   yield();  
   delayMicroseconds(100);
@@ -534,6 +618,15 @@ void miscChannelsHandler()
 {
   int channel1 = server.arg("start").toInt();
   int channel2 = server.arg("stop").toInt();
+  // Clamp to the nRF24 channel range; swap if the range is inverted.
+  channel1 = constrain(channel1, 0, 125);
+  channel2 = constrain(channel2, 0, 125);
+  if ( channel2 < channel1 )
+  {
+    int tmp  = channel1;
+    channel1 = channel2;
+    channel2 = tmp;
+  }
 
   sendHtmlAndExecute(html_jam, html_jam_len);
 
@@ -560,7 +653,7 @@ void miscChannelsHandler()
 
 void wifiChannelsHandler()
 {
-  int channel = server.arg("channel").toInt();
+  int channel = constrain(server.arg("channel").toInt(), 1, 14);
 
   display.clearDisplay();
   display.drawBitmap(0, 0, decodeLZSS((SCREEN_HEIGHT == 64) ? bitmap_wifi_jam_64 : bitmap_wifi_jam_32), SCREEN_WIDTH, SCREEN_HEIGHT, WHITE);
@@ -573,7 +666,7 @@ void wifiChannelsHandler()
 
 void wifiDeauthChannelsHandler()
 {
-  int channel = server.arg("channel").toInt();
+  int channel = constrain(server.arg("channel").toInt(), 1, 14);
 
   display.clearDisplay();
   display.drawBitmap(0, 0, decodeLZSS((SCREEN_HEIGHT == 64) ? bitmap_wifi_deauth_64 : bitmap_wifi_deauth_32), SCREEN_WIDTH, SCREEN_HEIGHT, WHITE);
@@ -1965,6 +2058,7 @@ void wifi_select()
 void setup()
 {
   Serial.begin(115200);
+  Serial.println("\n[JAMMER] setup() started");
 
   prefs.begin("configs", false);
 
@@ -1974,11 +2068,13 @@ void setup()
   // "esp_task_wdt_reset(...): task not found" and starving Serial output
   // (verified on hardware: boot stalled right after those calls).
 
-  pinMode(2, OUTPUT);
-  digitalWrite(2, LOW);
+  ledInit();
 
   handlenRF24Init();
-  handlenRF24Scan(); // scansione permanente HSPI+VSPI a ogni boot: diagnostica cablaggio su schede nuove ([SCAN])
+  Serial.printf("\n[JAMMER] handlenRF24Init done, starting scan\n");
+  handlenRF24Scan(); // permanent HSPI+VSPI scan at boot: wiring diagnostics on new boards ([SCAN])
+  Serial.printf("\n[JAMMER] scan done\n");
+  ledIdle(); // amber if no module found, green if found
 
   bluetooth_jam_method = prefs.getInt("bt_configs", 0);
   drone_jam_method     = prefs.getInt("drone_configs", 1);
@@ -1993,6 +2089,8 @@ void setup()
   jam_delay            = prefs.getInt("jam_delay", 0);
   SCREEN_HEIGHT        = prefs.getInt("screen_height", 64);
   baudrate             = prefs.getInt("baudrate", 115200);
+  if ( baudrate < 1200 || baudrate > 2000000 )
+    baudrate = 115200; // recover from a corrupted/unsupported stored value
 
   Serial.updateBaudRate(baudrate);
 
@@ -2001,7 +2099,7 @@ void setup()
     memset(SSIDs_Array, 0, sizeof(SSIDs_Array));
     for ( int i = 0; i < sizeof(default_SSIDs_Array) / sizeof(default_SSIDs_Array[0]) && i < 100; i++ )
     {
-      if ( default_SSIDs_Array[i] == nullptr )
+      if ( default_SSIDs_Array[i][0] == '\0' )
         break;
       strlcpy(SSIDs_Array[i], default_SSIDs_Array[i], 33);
     }
@@ -2016,7 +2114,7 @@ void setup()
       memset(SSIDs_Array, 0, sizeof(SSIDs_Array));
       for ( int i = 0; i < sizeof(default_SSIDs_Array) / sizeof(default_SSIDs_Array[0]) && i < 100; i++ )
       {
-        if ( default_SSIDs_Array[i] == nullptr )
+        if ( default_SSIDs_Array[i][0] == '\0' )
           break;
         strlcpy(SSIDs_Array[i], default_SSIDs_Array[i], 33);
       }
@@ -2111,7 +2209,7 @@ void setup()
   btnNext.setTimeout(600);
   btnPrevious.setTimeout(600);
 
-#ifndef DISABLE_DISPLAY
+#if ENABLE_OLED
   Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN); // pin I2C OLED configurabili in config.h
   display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
 #endif

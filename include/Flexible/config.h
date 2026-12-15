@@ -3,11 +3,33 @@
 
 // -----------------------------------------------------------------------------
 // DISPLAY DISABLE
-// Decommenta la riga seguente per compilare SENZA OLED: display completamente
-// escluso (nessuna chiamata I2C, nessuna Adafruit_SSD1306, schermo rimosso).
-// Tutte le chiamate display.* diventano no-op tramite lo stub NullDisplay.
+// Comment out the line below to build WITH the OLED: otherwise the display is
+// fully excluded (no I2C traffic, no Adafruit_SSD1306, screen removed).
+// All display.* calls become no-ops through the NullDisplay stub.
 // -----------------------------------------------------------------------------
 #define DISABLE_DISPLAY
+
+// -----------------------------------------------------------------------------
+// OPTIONAL FEATURES: OLED and buttons.
+// Default: with DISABLE_DISPLAY there is no OLED and no buttons (the physical
+// menu makes no sense without a screen), so their GPIOs stay free.
+// Can be overridden from platformio.ini: -DENABLE_OLED=1 / -DENABLE_BUTTONS=1
+// -----------------------------------------------------------------------------
+#ifndef ENABLE_OLED
+#ifdef DISABLE_DISPLAY
+#define ENABLE_OLED 0
+#else
+#define ENABLE_OLED 1
+#endif
+#endif
+
+#ifndef ENABLE_BUTTONS
+#define ENABLE_BUTTONS ENABLE_OLED
+#endif
+
+#if ENABLE_OLED && defined(DISABLE_DISPLAY)
+#error "ENABLE_OLED=1 requires DISABLE_DISPLAY to be commented out in config.h"
+#endif
 
 #ifndef DISABLE_DISPLAY
 #include "Adafruit_GFX.h"
@@ -15,8 +37,12 @@
 #else
 #include "display_stub.h"
 #endif
-#include "DNSServer.h"
+#if ENABLE_BUTTONS
 #include "GyverButton.h"
+#else
+#include "button_stub.h"
+#endif
+#include "DNSServer.h"
 #include "NimBLEDevice.h"
 #include "Preferences.h"
 #include "RF24.h"
@@ -57,7 +83,8 @@ inline int nrf_pa;
 
 inline byte       bluetooth_channels[] = {32, 34, 46, 48, 50, 52, 0, 1, 2, 4, 6, 8, 22, 24, 26, 28, 30, 74, 76, 78, 80};
 inline byte       ble_channels[]       = {2, 26, 80};
-inline const char jam_text[]           = "xxxxxxxxxxxxxxxx";
+// 32-byte payload: maximum airtime per packet -> more interference per SPI write
+inline const char jam_text[]           = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 inline int        jam_delay;
 
 inline String BLE_MAC[100];
@@ -74,6 +101,8 @@ inline int   radio_spi_bus[30];  // 0 = primary SPI bus, 1 = secondary SPI bus
 
 inline bool webServerStarted = false;
 inline bool dnsServerStarted = false;
+inline volatile bool stopRequested = false; // set by the 'stop' command
+inline volatile bool jamRunning    = false; // re-entrancy guard for jamHandler
 
 inline char   SSIDs_Array[100][33];
 inline String APs_array[14];
@@ -96,13 +125,13 @@ inline int  flag     = 0;
 inline bool hspi     = false;
 
 // ----------------------------------------------------------------------------
-// Configurazione pin — compatibile ESP32 classic e ESP32-S3
+// Pin configuration — works for ESP32 classic and ESP32-S3
 // ----------------------------------------------------------------------------
-// Su ESP32 classic: HSPI/VSPI pin sono FISSI (hardware)
-// Su ESP32-S3:      SPI2/SPI3 pin sono MAPPABILI via GPIO Matrix
+// On ESP32 classic: HSPI/VSPI pins are FIXED (hardware)
+// On ESP32-S3:      SPI2/SPI3 pins are MAPPABLE through the GPIO Matrix
 //
-// Definisci i pin nel tuo platformio.ini o qui sotto prima di includere config.h
-// Esempio per S3 (personalizza per il tuo cablaggio):
+// Define pins in platformio.ini or below before including config.h
+// S3 example (customize for your wiring):
 //   #define SPI_BUS_1_SCK   12
 //   #define SPI_BUS_1_MISO  13
 //   #define SPI_BUS_1_MOSI  11
@@ -111,47 +140,12 @@ inline bool hspi     = false;
 //   #define SPI_BUS_2_MOSI  8
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S2)
-// ESP32-S3/S2: SPI periferiche mappabili
-// Default: SPI2 (FSPI) e SPI3 (HSPI) — cambia se necessario
-#ifndef SPI_BUS_1_NUM
-#define SPI_BUS_1_NUM   2   // SPI2 = FSPI
-#endif
-#ifndef SPI_BUS_2_NUM
-#define SPI_BUS_2_NUM   3   // SPI3 = HSPI
-#endif
-
-// Pin SPI bus 1 (primario) — DEVONO essere definiti per S3
-#ifndef SPI_BUS_1_SCK
-#define SPI_BUS_1_SCK   12
-#endif
-#ifndef SPI_BUS_1_MISO
-#define SPI_BUS_1_MISO  13
-#endif
-#ifndef SPI_BUS_1_MOSI
-#define SPI_BUS_1_MOSI  11
-#endif
-
-// Pin SPI bus 2 (secondario, per spi_mode=1) — DEVONO essere definiti per S3
-#ifndef SPI_BUS_2_SCK
-#define SPI_BUS_2_SCK   9
-#endif
-#ifndef SPI_BUS_2_MISO
-#define SPI_BUS_2_MISO  10
-#endif
-#ifndef SPI_BUS_2_MOSI
-#define SPI_BUS_2_MOSI  8
-#endif
-
-// Alias per compatibilità codice esistente
-#define HSPI_SCK_PIN   SPI_BUS_1_SCK
-#define HSPI_MISO_PIN  SPI_BUS_1_MISO
-#define HSPI_MOSI_PIN  SPI_BUS_1_MOSI
-#define VSPI_SCK_PIN   SPI_BUS_2_SCK
-#define VSPI_MISO_PIN  SPI_BUS_2_MISO
-#define VSPI_MOSI_PIN  SPI_BUS_2_MOSI
-
+// The whole S3 pin map (SPI, CSN/CE, buttons, OLED, GPIO helpers)
+// lives in include/Flexible_S3/config_s3.h: this file stays unchanged
+// for the ESP32 classic target.
+#include "config_s3.h"
 #else
-// ESP32 classic: HSPI/VSPI pin FISSI (non modificabili)
+// ESP32 classic: FIXED HSPI/VSPI pins (not configurable)
 #define SPI_BUS_1_NUM   2   // HSPI
 #define SPI_BUS_2_NUM   3   // VSPI
 
@@ -171,7 +165,8 @@ inline bool hspi     = false;
 
 #endif
 
-// Pin CSN/CE per seconda radio (spi_mode=1) — configurabili
+#if !defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(CONFIG_IDF_TARGET_ESP32S2)
+// ESP32 classic configuration (for S3 everything is in config_s3.h)
 #ifndef VSPI_CSN_PIN
 #define VSPI_CSN_PIN  21
 #endif
@@ -179,14 +174,24 @@ inline bool hspi     = false;
 #define VSPI_CE_PIN   22
 #endif
 
-// Pulsanti
+// Buttons (only if ENABLE_BUTTONS: otherwise their GPIOs stay free)
+#if ENABLE_BUTTONS
 #define BTN_OK_PIN       25
 #define BTN_NEXT_PIN     26
 #define BTN_PREVIOUS_PIN 27
+#endif
 
-// Display OLED I2C (Adafruit_SSD1306 su &Wire) — con DISABLE_DISPLAY diventa uno stub no-op
+// OLED I2C display (only if ENABLE_OLED)
+#if ENABLE_OLED
 #define OLED_SDA_PIN  21
 #define OLED_SCL_PIN  22
+#endif
+
+// Status LED (ESP32 classic onboard LED)
+#ifndef LED_PIN
+#define LED_PIN 2
+#endif
+#endif
 
 // SPI mode configuration: 
 // 0 - Primary SPI bus only (supports up to 30 radios)
@@ -203,9 +208,15 @@ inline int parallelism_mode = 1;
 inline SPIClass        *hp = nullptr;  // Primary SPI bus (SPI_BUS_1_NUM)
 inline SPIClass        *vp = nullptr;  // Secondary SPI bus (SPI_BUS_2_NUM, only if spi_mode=1)
 
+#if ENABLE_BUTTONS
 inline GButton          btnOK(BTN_OK_PIN);
 inline GButton          btnNext(BTN_NEXT_PIN);
 inline GButton          btnPrevious(BTN_PREVIOUS_PIN);
+#else
+inline NullButton       btnOK;
+inline NullButton       btnNext;
+inline NullButton       btnPrevious;
+#endif
 inline WebServer        server(80);
 inline DNSServer        dnsServer;
 #if defined(DISABLE_DISPLAY)
@@ -216,34 +227,65 @@ inline Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT_MAX, &Wire, OLED_RES
 inline Preferences      prefs;
 
 // ----------------------------------------------------------------------------
-// Helper: verifica pin validi per il target corrente
+// GPIO helpers — for S3 they are defined in config_s3.h
 // ----------------------------------------------------------------------------
+#if !defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(CONFIG_IDF_TARGET_ESP32S2)
 inline bool isValidGpio(int pin) {
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S2)
-    // S3/S2: GPIO 0-47 validi (48 GPIO), evita strapping pins
-    if (pin < 0 || pin >= GPIO_NUM_MAX) return false;
-    // Strapping pins S3: GPIO0, 3, 15, 45, 46
-    // Flash/PSRAM pins (se Octal): tipicamente 26-32, dipende dal package
-    // USB CDC/JTAG: GPIO19, 20
-    static const int strapping[] = {0, 3, 15, 19, 20, 45, 46};
-    for (int p : strapping) if (pin == p) return false;
-    return true;
-#else
-    // ESP32 classic: GPIO 0-33, evita strapping e flash SPI
+    // ESP32 classic: GPIO 0-33, skip strapping and SPI flash pins
     if (pin < 0 || pin >= 34) return false;
     static const int strapping[] = {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17};
     for (int p : strapping) if (pin == p) return false;
     return true;
+}
+
+inline int getMaxGpio() {
+    return 34;  // ESP32 classic
+}
+#endif
+
+// ----------------------------------------------------------------------------
+// Status LED (per target: LED_PIN; S3 = WS2812 with LED_IS_RGB)
+//   LED_NO_BOARD : amber (no nRF24 module detected)
+//   LED_READY    : green (module(s) detected, ready)
+//   LED_JAM      : blue  (jamming active)
+// ----------------------------------------------------------------------------
+enum LedState { LED_OFF = 0, LED_NO_BOARD, LED_READY, LED_JAM };
+
+inline void ledSetState(LedState st)
+{
+#if defined(LED_IS_RGB)
+  switch ( st )
+  {
+  case LED_NO_BOARD: rgbLedWrite(LED_PIN, 24, 12, 0); break; // amber
+  case LED_READY:    rgbLedWrite(LED_PIN, 0, 20, 0);  break; // green
+  case LED_JAM:      rgbLedWrite(LED_PIN, 0, 0, 24);  break; // blue
+  default:           rgbLedWrite(LED_PIN, 0, 0, 0);   break; // off
+  }
+#else
+  // Single LED (ESP32 classic): on/off only
+  switch ( st )
+  {
+  case LED_JAM:   digitalWrite(LED_PIN, HIGH); break;
+  case LED_OFF:   digitalWrite(LED_PIN, LOW);  break;
+  default:        digitalWrite(LED_PIN, LOW);  break; // READY/NO_BOARD off
+  }
 #endif
 }
 
-// Numero massimo GPIO per scansione
-inline int getMaxGpio() {
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S2)
-    return GPIO_NUM_MAX;  // 48 su S3
+inline void ledInit()
+{
+#if defined(LED_IS_RGB)
+  rgbLedWrite(LED_PIN, 0, 0, 0);
 #else
-    return 34;  // ESP32 classic
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
 #endif
+}
+
+// Idle state: green if modules exist, amber if none.
+inline void ledIdle()
+{
+  ledSetState(nrf24_count > 0 ? LED_READY : LED_NO_BOARD);
 }
 
 #endif // CONFIG_H

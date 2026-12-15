@@ -64,10 +64,12 @@ int scan_wifi_APs(int *channels, bool mode)
   WiFi.mode(WIFI_STA);
   int channelCount = 0;
   int networks     = WiFi.scanNetworks();
+  if ( networks < 0 )
+    networks = 0; // scan failure: report no networks instead of -1
 
   if ( mode )
   {
-    memset(channels, 0, 13 * sizeof(int));
+    memset(channels, 0, 14 * sizeof(int));
 
     for ( int channel = 1; channel <= 14; channel++ )
     {
@@ -95,7 +97,7 @@ int scan_wifi_APs(int *channels, bool mode)
   }
   else
   {
-    memset(channels, 0, 13 * sizeof(int));
+    memset(channels, 0, 14 * sizeof(int));
     std::fill(std::begin(APs_array), std::end(APs_array), "");
 
     for ( int channel = 1; channel <= 14; channel++ )
@@ -163,8 +165,9 @@ int scan_BLE()
     if ( device->haveManufacturerData() )
     {
       std::string mdata    = device->getManufacturerData();
-      char        hex[128] = {0};
-      for ( size_t j = 0; j < mdata.length() && j < 60; j++ )
+      // 3 chars per byte ("XX ") + NUL: 80 bytes need 241, buffer is 256
+      char        hex[256] = {0};
+      for ( size_t j = 0; j < mdata.length() && j < 80; j++ )
       {
         sprintf(hex + strlen(hex), "%02X ", (uint8_t)mdata[j]);
       }
@@ -174,8 +177,9 @@ int scan_BLE()
     const std::vector<uint8_t> &payloadVec = device->getPayload();
     size_t                      len        = payloadVec.size();
 
-    char hexPayload[512] = {0};
-    for ( size_t j = 0; j < len && j < 250; j++ )
+    // 3 chars per byte ("XX ") + NUL: 255-byte payload needs 766, buffer is 800
+    char hexPayload[800] = {0};
+    for ( size_t j = 0; j < len && j < 255; j++ )
     {
       sprintf(hexPayload + strlen(hexPayload), "%02X ", payloadVec[j]);
     }

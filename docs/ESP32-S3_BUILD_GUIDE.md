@@ -37,6 +37,7 @@ build_src_filter = -<*> +<Flexible/>
 build_flags = 
     -std=gnu++17
     -Wl,-z,muldefs
+    -Iinclude/Flexible_S3
     -Iinclude/Flexible
     -DCONFIG_IDF_TARGET_ESP32S3
 ```
@@ -51,24 +52,35 @@ Key flags:
 
 Unlike the classic ESP32 where HSPI/VSPI pins are **hardware-fixed**, the ESP32-S3 uses the **GPIO Matrix** to route SPI peripherals to almost any GPIO.
 
-### Default Pin Assignment (config.h)
+### Default Pin Assignment (include/Flexible_S3/config_s3.h)
 
 ```cpp
-// Primary SPI bus (SPI2 / FSPI)
+// Primary SPI bus (SPI2 / FSPI) - nRF #1: CSN=10, CE=9
 #define SPI_BUS_1_NUM   2
 #define SPI_BUS_1_SCK   12
 #define SPI_BUS_1_MISO  13
 #define SPI_BUS_1_MOSI  11
 
-// Secondary SPI bus (SPI3 / HSPI) — used when spi_mode == 1
+// Secondary SPI bus (SPI3 / HSPI) - used when spi_mode == 1
 #define SPI_BUS_2_NUM   3
-#define SPI_BUS_2_SCK   9
-#define SPI_BUS_2_MISO  10
-#define SPI_BUS_2_MOSI  8
+#define SPI_BUS_2_SCK   14
+#define SPI_BUS_2_MISO  21
+#define SPI_BUS_2_MOSI  18
 
 // Second radio CSN/CE (secondary bus)
-#define VSPI_CSN_PIN    21
-#define VSPI_CE_PIN     22
+#define VSPI_CSN_PIN    40
+#define VSPI_CE_PIN     41
+
+// Optional UI (disabled by default in headless builds)
+#define BTN_OK_PIN       4
+#define BTN_NEXT_PIN     5
+#define BTN_PREVIOUS_PIN 6
+#define OLED_SDA_PIN     8
+#define OLED_SCL_PIN     7
+
+// Status LED (WS2812 on DevKitC-1)
+#define LED_PIN          48
+#define LED_IS_RGB
 ```
 
 ### Customizing Pins
@@ -81,16 +93,17 @@ board = esp32-s3-devkitc-1
 build_flags = 
     -std=gnu++17
     -Wl,-z,muldefs
+    -Iinclude/Flexible_S3
     -Iinclude/Flexible
     -DCONFIG_IDF_TARGET_ESP32S3
-    -DSPI_BUS_1_SCK=6
-    -DSPI_BUS_1_MISO=7
-    -DSPI_BUS_1_MOSI=5
-    -DSPI_BUS_2_SCK=18
-    -DSPI_BUS_2_MISO=17
-    -DSPI_BUS_2_MOSI=16
-    -DVSPI_CSN_PIN=4
-    -DVSPI_CE_PIN=3
+    -DSPI_BUS_1_SCK=12
+    -DSPI_BUS_1_MISO=13
+    -DSPI_BUS_1_MOSI=11
+    -DSPI_BUS_2_SCK=14
+    -DSPI_BUS_2_MISO=21
+    -DSPI_BUS_2_MOSI=18
+    -DVSPI_CSN_PIN=40
+    -DVSPI_CE_PIN=41
 ```
 
 ### GPIO Constraints on ESP32-S3
@@ -100,6 +113,7 @@ build_flags =
 | **Strapping pins** (avoid) | 0, 3, 15, 45, 46 | Affect boot mode |
 | **USB CDC/JTAG** | 19, 20 | Used for USB serial/JTAG |
 | **Flash/PSRAM (Octal)** | 26–32 (typical) | Package-dependent |
+| **UART0** | 43, 44 | Serial console TX/RX; never drive them |
 | **Valid range** | 0–47 | 48 GPIOs total |
 | **Input-only** | — | None on S3 (all bidirectional) |
 
@@ -123,11 +137,11 @@ ESP32-S3 DevKitC-1                    nRF24L01+ (Radio 1 - Primary Bus)
 
 ESP32-S3 DevKitC-1                    nRF24L01+ (Radio 2 - Secondary Bus, spi_mode=1)
 ┌─────────────────────┐               ┌──────────────────┐
-│ GPIO 9  (SCK)  ─────┼──────────────►│ SCK              │
-│ GPIO 10 (MISO) ─────┼──────────────►│ MISO             │
-│ GPIO 8  (MOSI) ─────┼──────────────►│ MOSI             │
-│ GPIO 21 (CSN)  ─────┼──────────────►│ CSN  (fixed)     │
-│ GPIO 22 (CE)   ─────┼──────────────►│ CE   (fixed)     │
+│ GPIO 14 (SCK)  ─────┼──────────────►│ SCK              │
+│ GPIO 21 (MISO) ─────┼──────────────►│ MISO             │
+│ GPIO 18 (MOSI) ─────┼──────────────►│ MOSI             │
+│ GPIO 40 (CSN)  ─────┼──────────────►│ CSN  (fixed)     │
+│ GPIO 41 (CE)   ─────┼──────────────►│ CE   (fixed)     │
 │ 3.3V           ─────┼──────────────►│ VCC              │
 │ GND            ─────┼──────────────►│ GND              │
 └─────────────────────┘               └──────────────────┘
@@ -142,18 +156,18 @@ ESP32-S3 DevKitC-1                    nRF24L01+ (Radio 2 - Secondary Bus, spi_mo
 On every boot, the firmware scans both SPI buses for nRF24 modules. Output appears on serial (115200 baud):
 
 ```
-[SCAN] SPI Bus 1 (primario) SCK=12 MISO=13 MOSI=11
-[SCAN] Bus1 CSN=5 risponde (RF_CH readback ok)
-[SCAN] Bus1 modulo OK: CE=4 CSN=5
+[SCAN] SPI Bus 1 (primary) SCK=12 MISO=13 MOSI=11
+[SCAN] Bus1 CSN=5 responds (RF_CH readback ok)
+[SCAN] Bus1 module OK: CE=4 CSN=5
 
-[SCAN] SPI Bus 2 (secondario) SCK=9 MISO=10 MOSI=8 CSN=21 CE=22
+[SCAN] SPI Bus 2 (secondary) SCK=14 MISO=21 MOSI=18 CSN=40 CE=41
 [SCAN] Bus2 raw CONFIG=0x08 STATUS=0x0E RF_CH=0x02 readback=0x33 csn_ok=1
-[SCAN] Bus2 CE=22 test STATUS=0x2E FIFO prima=0x00 dopo=0x10 ce_ok=1
-[SCAN] Bus2 modulo OK: CE=22 CSN=21
+[SCAN] Bus2 CE=41 test STATUS=0x2E FIFO before=0x00 after=0x10 ce_ok=1
+[SCAN] Bus2 module OK: CE=41 CSN=40
 
-[SCAN] moduli nRF24 trovati: 2
-[SCAN] modulo 0: CE=4 CSN=5 bus=0
-[SCAN] modulo 1: CE=22 CSN=21 bus=1
+[SCAN] nRF24 modules found: 2
+[SCAN] module 0: CE=4 CSN=5 bus=0
+[SCAN] module 1: CE=41 CSN=40 bus=1
 ```
 
 See [BOOT_SCAN_DIAGNOSTICS.md](BOOT_SCAN_DIAGNOSTICS.md) for full log interpretation.
@@ -178,8 +192,8 @@ With `parallelism_mode = 1`, the HSPI bus (primary) task runs on **core 0**, VSP
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| `Bus2 FAIL: radio non risponde` | Wrong pins / no power / bad wiring | Check SCK/MISO/MOSI/CSN/CE wiring, 3.3V supply |
-| `Bus2 FAIL: CE non innesca` | CE wire loose or wrong GPIO | Verify CE pin (default 22) continuity |
+| `Bus2 FAIL: radio not responding` | Wrong pins / no power / bad wiring | Check SCK/MISO/MOSI/CSN/CE wiring, 3.3V supply |
+| `Bus2 FAIL: CE does not trigger` | CE wire loose or wrong GPIO | Verify CE pin (default 41) continuity |
 | `strapping pin` warning in logs | Using GPIO 0,3,15,45,46 | Remap SPI pins in `platformio.ini` |
 | Upload fails | Boot mode wrong | Hold BOOT, press RST, release BOOT |
 | No serial output | USB CDC not enumerated | Use GPIO 19/20 for JTAG, or check `monitor_speed` |
